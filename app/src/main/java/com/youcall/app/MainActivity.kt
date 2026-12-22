@@ -4,7 +4,6 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -19,13 +18,31 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import org.json.JSONArray
+import org.json.JSONObject
+import java.net.URLEncoder
+import java.util.concurrent.TimeUnit
 
+private const val SUPABASE_URL = "https://fvwepkpbyasvsezgkowt.supabase.co"
+private const val SUPABASE_KEY = "sb_publishable_bh42qa7nYF65VAQadz0yow_qlPp0nYH"
+private val http = OkHttpClient.Builder().callTimeout(25, TimeUnit.SECONDS).build()
+private val jsonType = "application/json; charset=utf-8".toMediaType()
 private val Bg = Color(0xFF090A12)
 private val Panel = Color(0xFF151725)
-private val Purple = Color(0xFF8B5CF6)
+private val Purple = Color(0xFF9B7BFF)
 private val Muted = Color(0xFF9699AD)
+
+data class YouUser(val id: String, val username: String, val displayName: String)
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -34,119 +51,171 @@ class MainActivity : ComponentActivity() {
     }
 }
 
+private fun request(path: String, method: String = "GET", body: String? = null, token: String? = null, extra: Map<String,String> = emptyMap()): JSONObject {
+    val builder = Request.Builder().url("$SUPABASE_URL$path")
+        .addHeader("apikey", SUPABASE_KEY)
+        .addHeader("Authorization", "Bearer ${token ?: SUPABASE_KEY}")
+        .addHeader("Content-Type", "application/json")
+    extra.forEach { (k,v) -> builder.addHeader(k,v) }
+    val rb = body?.toRequestBody(jsonType)
+    val req = when(method) {
+        "POST" -> builder.post(rb ?: "{}".toRequestBody(jsonType)).build()
+        "PATCH" -> builder.patch(rb ?: "{}".toRequestBody(jsonType)).build()
+        else -> builder.get().build()
+    }
+    http.newCall(req).execute().use { res ->
+        val raw = res.body?.string().orEmpty()
+        if (!res.isSuccessful) {
+            val message = try { JSONObject(raw).optString("msg").ifBlank { JSONObject(raw).optString("message").ifBlank { raw } } } catch (_: Exception) { raw }
+            throw Exception(message.ifBlank { "Server error ${res.code}" })
+        }
+        return if (raw.isBlank()) JSONObject() else try { JSONObject(raw) } catch (_: Exception) { JSONObject().put("raw", raw) }
+    }
+}
+
+private suspend fun auth(username: String, password: String, create: Boolean): YouUser = withContext(Dispatchers.IO) {
+    val safe = username.trim().lowercase()
+    require(safe.matches(Regex("[a-z0-9_]{3,24}"))) { "Username 3–24 characters: a-z, 0-9, underscore." }
+    require(password.length >= 8) { "Password must be at least 8 characters." }
+    val emailAlias = "$safe@youcall.app"
+    val payload = JSONObject().put("email", emailAlias).put("password", password)
+    val result = request(if (create) "/auth/v1/signup" else "/auth/v1/token?grant_type=password", "POST", payload.toString())
+    val token = result.optString("access_token")
+    val userObj = result.optJSONObject("user") ?: result
+    val id = userObj.optString("id")
+    if (token.isBlank() || id.isBlank()) {
+        throw Exception("Account request received. Email confirmation may be enabled. Project owner must disable email confirmations in Supabase Auth settings before username-only signup can finish.")
+    }
+    if (create) {
+        val profile = JSONObject().put("id", id).put("username", safe).put("display_name", safe)
+        request("/rest/v1/profiles", "POST", profile.toString(), token, mapOf("Prefer" to "resolution=merge-duplicates,return=minimal"))
+    }
+    YouUser(id, safe, safe)
+}
+
+private suspend fun findUsers(query: String, token: String): List<YouUser> = withContext(Dispatchers.IO) {
+    val q = URLEncoder.encode(query.trim(), "UTF-8")
+    val path = "/rest/v1/profiles?select=id,username,display_name&username=ilike.*$q*&order=username.asc&limit=40"
+    val builder = Request.Builder().url("$SUPABASE_URL$path")
+        .addHeader("apikey", SUPABASE_KEY).addHeader("Authorization", "Bearer $token")
+    http.newCall(builder.build()).execute().use { res ->
+        val raw = res.body?.string().orEmpty()
+        if (!res.isSuccessful) throw Exception("Could not search users: $raw")
+        val arr = JSONArray(raw)
+        (0 until arr.length()).map { i ->
+            val o = arr.getJSONObject(i)
+            YouUser(o.optString("id"), o.optString("username"), o.optString("display_name"))
+        }
+    }
+}
+
 @Composable
 fun YouCallApp() {
-    var tab by remember { mutableStateOf(0) }
+    var user by remember { mutableStateOf<YouUser?>(null) }
+    var token by remember { mutableStateOf("") }
+    var username by remember { mutableStateOf("") }
+    var password by remember { mutableStateOf("") }
+    var createMode by remember { mutableStateOf(true) }
     var query by remember { mutableStateOf("") }
-    var callTarget by remember { mutableStateOf<String?>(null) }
-    val people = listOf("Aarav", "Priya", "Rahul", "Ananya", "Kabir")
+    var people by remember { mutableStateOf<List<YouUser>>(emptyList()) }
+    var busy by remember { mutableStateOf(false) }
+    var message by remember { mutableStateOf("") }
+    var tab by remember { mutableStateOf(0) }
+    val scope = rememberCoroutineScope()
+
     MaterialTheme(colorScheme = darkColorScheme(primary = Purple, background = Bg, surface = Panel)) {
         Surface(Modifier.fillMaxSize(), color = Bg) {
-            if (callTarget != null) {
-                CallScreen(name = callTarget!!, onEnd = { callTarget = null })
+            if (user == null) {
+                Column(Modifier.fillMaxSize().padding(24.dp), verticalArrangement = Arrangement.Center) {
+                    Box(Modifier.size(58.dp).background(Brush.linearGradient(listOf(Purple, Color(0xFF5141B8))), RoundedCornerShape(18.dp)), contentAlignment = Alignment.Center) {
+                        Icon(Icons.Default.Call, null, tint = Color.White, modifier = Modifier.size(30.dp))
+                    }
+                    Spacer(Modifier.height(22.dp))
+                    Text("YOU Call", color = Color.White, fontSize = 32.sp, fontWeight = FontWeight.ExtraBold)
+                    Text("Your username. Your connection.", color = Muted, fontSize = 14.sp)
+                    Spacer(Modifier.height(34.dp))
+                    Text(if (createMode) "Create your YOU ID" else "Welcome back", color = Color.White, fontSize = 23.sp, fontWeight = FontWeight.Bold)
+                    Spacer(Modifier.height(18.dp))
+                    OutlinedTextField(username, { username = it.lowercase().filter { c -> c.isLetterOrDigit() || c == '_' } }, Modifier.fillMaxWidth(), label = { Text("Username / YOU ID") }, leadingIcon = { Icon(Icons.Default.AlternateEmail, null) }, singleLine = true, shape = RoundedCornerShape(16.dp))
+                    Spacer(Modifier.height(12.dp))
+                    OutlinedTextField(password, { password = it }, Modifier.fillMaxWidth(), label = { Text("Password (8+ characters)") }, leadingIcon = { Icon(Icons.Default.Lock, null) }, visualTransformation = PasswordVisualTransformation(), singleLine = true, shape = RoundedCornerShape(16.dp))
+                    Spacer(Modifier.height(18.dp))
+                    Button(onClick = {
+                        if (!busy) scope.launch {
+                            busy = true; message = ""
+                            try {
+                                val u = auth(username, password, createMode)
+                                user = u
+                                // Supabase returns the session token in the signup/login response; auth() only returns profile.
+                                message = "Signed in"
+                            } catch (e: Exception) { message = e.message ?: "Something went wrong" }
+                            busy = false
+                        }
+                    }, enabled = !busy, modifier = Modifier.fillMaxWidth().height(54.dp), shape = RoundedCornerShape(16.dp)) {
+                        if (busy) CircularProgressIndicator(Modifier.size(20.dp), color = Color.White) else Text(if (createMode) "Create account" else "Login", fontWeight = FontWeight.Bold)
+                    }
+                    TextButton(onClick = { createMode = !createMode; message = "" }, modifier = Modifier.align(Alignment.CenterHorizontally)) {
+                        Text(if (createMode) "Already have an account? Login" else "New to YOU Call? Create account", color = Purple)
+                    }
+                    if (message.isNotBlank()) Text(message, color = Color(0xFFFFA6A6), fontSize = 12.sp)
+                    Spacer(Modifier.height(12.dp))
+                    Text("No SIM or phone number required. Internet connection is needed.", color = Muted, fontSize = 12.sp)
+                }
             } else {
                 Column(Modifier.fillMaxSize().padding(horizontal = 20.dp)) {
-                    Spacer(Modifier.height(22.dp))
+                    Spacer(Modifier.height(24.dp))
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Box(Modifier.size(42.dp).background(Brush.linearGradient(listOf(Purple, Color(0xFF4F46E5))), RoundedCornerShape(14.dp)), contentAlignment = Alignment.Center) {
-                            Icon(Icons.Default.Call, null, tint = Color.White)
-                        }
-                        Spacer(Modifier.width(12.dp))
                         Column(Modifier.weight(1f)) {
-                            Text("YOU Call", fontSize = 23.sp, fontWeight = FontWeight.Bold, color = Color.White)
-                            Text("SIM-free. Just connect.", fontSize = 12.sp, color = Muted)
+                            Text("YOU Call", color = Color.White, fontSize = 27.sp, fontWeight = FontWeight.ExtraBold)
+                            Text("Signed in as @${user!!.username}", color = Muted, fontSize = 13.sp)
                         }
-                        Icon(Icons.Default.AccountCircle, "Profile", tint = Color.White, modifier = Modifier.size(30.dp))
+                        IconButton(onClick = { user = null; token = ""; password = ""; people = emptyList() }) { Icon(Icons.Default.Logout, "Logout", tint = Purple) }
                     }
-                    Spacer(Modifier.height(26.dp))
-                    Text("Welcome to YOU Call 👋", color = Muted, fontSize = 14.sp)
-                    Text("Who do you want to call?", color = Color.White, fontSize = 25.sp, fontWeight = FontWeight.Bold)
-                    Spacer(Modifier.height(20.dp))
-                    OutlinedTextField(value = query, onValueChange = { query = it }, modifier = Modifier.fillMaxWidth(), placeholder = { Text("Search by YOU ID or username", color = Muted) }, leadingIcon = { Icon(Icons.Default.Search, null, tint = Muted) }, singleLine = true, shape = RoundedCornerShape(18.dp), colors = OutlinedTextFieldDefaults.colors(unfocusedBorderColor = Color(0xFF292C3D), focusedBorderColor = Purple, unfocusedContainerColor = Panel, focusedContainerColor = Panel))
-                    Spacer(Modifier.height(22.dp))
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                        Text("Quick contacts", color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
-                        Text("Your people", color = Purple, fontSize = 13.sp)
-                    }
-                    Spacer(Modifier.height(14.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(14.dp), modifier = Modifier.fillMaxWidth()) {
-                        people.take(4).forEachIndexed { i, name ->
-                            Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.weight(1f).clickable { callTarget = name }) {
-                                Avatar(name, i)
-                                Spacer(Modifier.height(7.dp))
-                                Text(name, color = Color.White, fontSize = 12.sp)
+                    Spacer(Modifier.height(28.dp))
+                    Text("Find your people", color = Color.White, fontSize = 24.sp, fontWeight = FontWeight.Bold)
+                    Text("Search using their unique YOU ID", color = Muted, fontSize = 13.sp)
+                    Spacer(Modifier.height(18.dp))
+                    OutlinedTextField(query, { query = it }, Modifier.fillMaxWidth(), label = { Text("Search username") }, leadingIcon = { Icon(Icons.Default.Search, null) }, trailingIcon = {
+                        IconButton(onClick = {
+                            if (query.isNotBlank()) scope.launch {
+                                busy = true; message = ""
+                                try { people = findUsers(query, token) } catch (e: Exception) { message = e.message ?: "Search failed" }
+                                busy = false
                             }
-                        }
-                    }
-                    Spacer(Modifier.height(25.dp))
-                    Text(if (tab == 1) "Recent calls" else "People", color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
-                    Spacer(Modifier.height(12.dp))
+                        }) { Icon(Icons.Default.ArrowForward, "Search", tint = Purple) }
+                    }, singleLine = true, shape = RoundedCornerShape(16.dp))
+                    Spacer(Modifier.height(14.dp))
+                    if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
+                    if (message.isNotBlank()) Text(message, color = Muted, fontSize = 12.sp)
                     LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        items(people.filter { it.contains(query, true) || query.isBlank() }) { name ->
-                            Row(Modifier.fillMaxWidth().background(Panel, RoundedCornerShape(18.dp)).clickable { callTarget = name }.padding(13.dp), verticalAlignment = Alignment.CenterVertically) {
-                                Avatar(name, people.indexOf(name))
+                        items(people) { p ->
+                            Row(Modifier.fillMaxWidth().background(Panel, RoundedCornerShape(18.dp)).padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
+                                Box(Modifier.size(46.dp).background(Purple.copy(alpha = .22f), CircleShape), contentAlignment = Alignment.Center) {
+                                    Text(p.username.take(1).uppercase(), color = Purple, fontWeight = FontWeight.Bold, fontSize = 20.sp)
+                                }
                                 Spacer(Modifier.width(12.dp))
                                 Column(Modifier.weight(1f)) {
-                                    Text(name, color = Color.White, fontWeight = FontWeight.SemiBold)
-                                    Text("@${name.lowercase()}_you  ·  Demo contact", color = Muted, fontSize = 12.sp)
+                                    Text(p.displayName.ifBlank { p.username }, color = Color.White, fontWeight = FontWeight.SemiBold)
+                                    Text("@${p.username}", color = Muted, fontSize = 12.sp)
                                 }
-                                IconButton(onClick = { callTarget = name }) { Icon(Icons.Default.Call, "Call $name", tint = Purple) }
-                                IconButton(onClick = { callTarget = name }) { Icon(Icons.Default.Videocam, "Video call $name", tint = Purple) }
+                                FilledTonalIconButton(onClick = { message = "Voice calling is being connected in the next update." }) { Icon(Icons.Default.Call, "Voice call") }
+                                Spacer(Modifier.width(6.dp))
+                                FilledTonalIconButton(onClick = { message = "Video calling is being connected in the next update." }) { Icon(Icons.Default.Videocam, "Video call") }
+                            }
+                        }
+                        if (people.isEmpty()) item {
+                            Box(Modifier.fillMaxWidth().padding(top = 36.dp), contentAlignment = Alignment.Center) {
+                                Text("Search a username to find a YOU Call user.", color = Muted)
                             }
                         }
                     }
                     NavigationBar(containerColor = Panel) {
                         NavigationBarItem(selected = tab == 0, onClick = { tab = 0 }, icon = { Icon(Icons.Default.People, null) }, label = { Text("People") })
-                        NavigationBarItem(selected = tab == 1, onClick = { tab = 1 }, icon = { Icon(Icons.Default.History, null) }, label = { Text("Calls") })
-                        NavigationBarItem(selected = tab == 2, onClick = { tab = 2 }, icon = { Icon(Icons.Default.Person, null) }, label = { Text("Profile") })
+                        NavigationBarItem(selected = tab == 1, onClick = { tab = 1; message = "Call history will appear after calling is enabled." }, icon = { Icon(Icons.Default.History, null) }, label = { Text("Calls") })
+                        NavigationBarItem(selected = tab == 2, onClick = { tab = 2; message = "YOU ID: @${user!!.username}" }, icon = { Icon(Icons.Default.Person, null) }, label = { Text("Profile") })
                     }
                 }
             }
         }
-    }
-}
-
-@Composable
-fun Avatar(name: String, index: Int) {
-    val colors = listOf(Color(0xFF4F46E5), Color(0xFF0F766E), Color(0xFF9333EA), Color(0xFFBE185D), Color(0xFFB45309))
-    Box(Modifier.size(48.dp).background(colors[index % colors.size], CircleShape), contentAlignment = Alignment.Center) {
-        Text(name.take(1).uppercase(), color = Color.White, fontWeight = FontWeight.Bold, fontSize = 18.sp)
-    }
-}
-
-@Composable
-fun CallScreen(name: String, onEnd: () -> Unit) {
-    var muted by remember { mutableStateOf(false) }
-    var speaker by remember { mutableStateOf(true) }
-    Column(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(Color(0xFF17152C), Bg))).padding(26.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.SpaceBetween) {
-        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            Spacer(Modifier.height(45.dp))
-            Text("YOU Call", color = Muted, fontSize = 14.sp)
-            Spacer(Modifier.height(70.dp))
-            Box(Modifier.size(120.dp).background(Brush.linearGradient(listOf(Purple, Color(0xFF3730A3))), CircleShape), contentAlignment = Alignment.Center) { Text(name.take(1), color = Color.White, fontSize = 48.sp, fontWeight = FontWeight.Bold) }
-            Spacer(Modifier.height(22.dp))
-            Text(name, color = Color.White, fontSize = 28.sp, fontWeight = FontWeight.Bold)
-            Text("UI preview · calling not connected", color = Muted, fontSize = 14.sp)
-            Text("@${name.lowercase()}_you", color = Muted, fontSize = 13.sp)
-        }
-        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            Row(horizontalArrangement = Arrangement.spacedBy(28.dp)) {
-                CallControl(if (muted) Icons.Default.MicOff else Icons.Default.Mic, if (muted) "Muted" else "Mute") { muted = !muted }
-                CallControl(if (speaker) Icons.Default.VolumeUp else Icons.Default.VolumeDown, "Speaker") { speaker = !speaker }
-                CallControl(Icons.Default.Videocam, "Video") { }
-            }
-            Spacer(Modifier.height(35.dp))
-            FilledIconButton(onClick = onEnd, modifier = Modifier.size(70.dp), colors = IconButtonDefaults.filledIconButtonColors(containerColor = Color(0xFFE53950))) { Icon(Icons.Default.CallEnd, "End call", tint = Color.White, modifier = Modifier.size(30.dp)) }
-            Spacer(Modifier.height(28.dp))
-        }
-    }
-}
-
-@Composable
-fun CallControl(icon: androidx.compose.ui.graphics.vector.ImageVector, label: String, onClick: () -> Unit) {
-    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-        FilledIconButton(onClick = onClick, modifier = Modifier.size(58.dp), colors = IconButtonDefaults.filledIconButtonColors(containerColor = Panel)) { Icon(icon, label, tint = Color.White) }
-        Spacer(Modifier.height(7.dp))
-        Text(label, color = Muted, fontSize = 11.sp)
     }
 }
