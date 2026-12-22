@@ -77,3 +77,64 @@ suspend fun fetchYouCalls(userId: String, token: String): List<YouCallSession> =
         }
     }
 }
+
+
+data class YouCallSignal(
+    val offer: String?,
+    val answer: String?,
+    val candidates: JSONArray
+)
+
+suspend fun writeYouCallSdp(id: String, field: String, sdp: String, token: String) = withContext(Dispatchers.IO) {
+    require(field == "offer" || field == "answer") { "Unsupported SDP field" }
+    val req = Request.Builder()
+        .url("$CALL_SUPABASE_URL/rest/v1/call_sessions?id=eq.${enc(id)}")
+        .addHeader("apikey", CALL_SUPABASE_KEY)
+        .addHeader("Authorization", "Bearer $token")
+        .addHeader("Content-Type", "application/json")
+        .patch(JSONObject().put(field, sdp).toString().toRequestBody(callJsonType))
+        .build()
+    callHttp.newCall(req).execute().use { response ->
+        val raw = response.body?.string().orEmpty()
+        if (!response.isSuccessful) throw Exception("Could not send call signal: $raw")
+    }
+}
+
+suspend fun readYouCallSignal(id: String, token: String): YouCallSignal = withContext(Dispatchers.IO) {
+    val req = Request.Builder()
+        .url("$CALL_SUPABASE_URL/rest/v1/call_sessions?id=eq.${enc(id)}&select=offer,answer,ice_candidates")
+        .addHeader("apikey", CALL_SUPABASE_KEY)
+        .addHeader("Authorization", "Bearer $token")
+        .build()
+    callHttp.newCall(req).execute().use { response ->
+        val raw = response.body?.string().orEmpty()
+        if (!response.isSuccessful) throw Exception("Could not read call signal: $raw")
+        val row = JSONArray(raw).optJSONObject(0) ?: JSONObject()
+        YouCallSignal(row.optString("offer").takeIf { it.isNotBlank() && it != "null" },
+            row.optString("answer").takeIf { it.isNotBlank() && it != "null" },
+            row.optJSONArray("ice_candidates") ?: JSONArray())
+    }
+}
+
+suspend fun appendYouCallCandidate(id: String, candidate: JSONObject, token: String) = withContext(Dispatchers.IO) {
+    // Candidate list is re-read before writing. For production concurrency, replace
+    // this REST append with an atomic database RPC.
+    val current = readYouCallSignal(id, token).candidates
+    val key = candidate.optString("sdpMid") + ":" + candidate.optInt("sdpMLineIndex") + ":" + candidate.optString("candidate")
+    val exists = (0 until current.length()).any { i ->
+        val item = current.optJSONObject(i)
+        item != null && item.optString("sdpMid") + ":" + item.optInt("sdpMLineIndex") + ":" + item.optString("candidate") == key
+    }
+    if (!exists) current.put(candidate)
+    val req = Request.Builder()
+        .url("$CALL_SUPABASE_URL/rest/v1/call_sessions?id=eq.${enc(id)}")
+        .addHeader("apikey", CALL_SUPABASE_KEY)
+        .addHeader("Authorization", "Bearer $token")
+        .addHeader("Content-Type", "application/json")
+        .patch(JSONObject().put("ice_candidates", current).toString().toRequestBody(callJsonType))
+        .build()
+    callHttp.newCall(req).execute().use { response ->
+        val raw = response.body?.string().orEmpty()
+        if (!response.isSuccessful) throw Exception("Could not send ICE candidate: $raw")
+    }
+}
