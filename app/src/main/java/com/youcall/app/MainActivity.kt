@@ -157,6 +157,7 @@ fun YouCallApp() {
     var mediaPeer by remember { mutableStateOf<YouCallAudioPeer?>(null) }
     var mediaCallId by remember { mutableStateOf<String?>(null) }
     var remoteOfferApplied by remember { mutableStateOf(false) }
+    var remoteAnswerApplied by remember { mutableStateOf(false) }
     var micGranted by remember { mutableStateOf(false) }
     val micPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         micGranted = granted
@@ -171,6 +172,7 @@ fun YouCallApp() {
             mediaPeer = null
             mediaCallId = null
             remoteOfferApplied = false
+            remoteAnswerApplied = false
             return@LaunchedEffect
         }
         if (!micGranted) return@LaunchedEffect
@@ -179,6 +181,7 @@ fun YouCallApp() {
             mediaPeer?.close()
             mediaCallId = call.id
             remoteOfferApplied = false
+            remoteAnswerApplied = false
             mediaPeer = YouCallAudioPeer(
                 context,
                 onLocalSdp = { sdp -> scope.launch {
@@ -190,7 +193,8 @@ fun YouCallApp() {
                         appendYouCallCandidate(call.id, JSONObject()
                             .put("sdpMid", ice.sdpMid)
                             .put("sdpMLineIndex", ice.sdpMLineIndex)
-                            .put("candidate", ice.sdp), token)
+                            .put("candidate", ice.sdp)
+                            .put("from", user?.id ?: ""), token)
                     } catch (e: Exception) { message = e.message ?: "Could not send network candidate" }
                 } },
                 onState = { state -> scope.launch { message = state } }
@@ -207,11 +211,14 @@ fun YouCallApp() {
                         remoteOfferApplied = true
                         peer?.acceptOffer(signal.offer)
                     }
-                } else if (isCaller && signal.answer != null) {
+                } else if (isCaller && signal.answer != null && !remoteAnswerApplied) {
+                    remoteAnswerApplied = true
                     peer?.acceptAnswer(signal.answer)
                 }
                 for (i in 0 until signal.candidates.length()) {
                     val item = signal.candidates.optJSONObject(i) ?: continue
+                    // Never feed our own locally-generated ICE candidates back as remote.
+                    if (item.optString("from") == (user?.id ?: "")) continue
                     peer?.addRemoteCandidate(org.webrtc.IceCandidate(
                         item.optString("sdpMid"),
                         item.optInt("sdpMLineIndex"),
