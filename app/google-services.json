@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "159990729953",
+    "project_id": "you-call-c84ec",
+    "storage_bucket": "you-call-c84ec.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:159990729953:android:71baf6caa87ebf184bbba0",
+        "android_client_info": {
+          "package_name": "com.youcall.app"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyBEERki4jGqp4C2Acq7RVC2LlsWCP4tHIQ"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}
