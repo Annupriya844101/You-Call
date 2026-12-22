@@ -156,6 +156,7 @@ fun YouCallApp() {
     val context = LocalContext.current
     var mediaPeer by remember { mutableStateOf<YouCallAudioPeer?>(null) }
     var mediaCallId by remember { mutableStateOf<String?>(null) }
+    var remoteOfferApplied by remember { mutableStateOf(false) }
     var micGranted by remember { mutableStateOf(false) }
     val micPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         micGranted = granted
@@ -169,6 +170,7 @@ fun YouCallApp() {
             mediaPeer?.close()
             mediaPeer = null
             mediaCallId = null
+            remoteOfferApplied = false
             return@LaunchedEffect
         }
         if (!micGranted) return@LaunchedEffect
@@ -176,6 +178,7 @@ fun YouCallApp() {
         if (mediaCallId != call.id) {
             mediaPeer?.close()
             mediaCallId = call.id
+            remoteOfferApplied = false
             mediaPeer = YouCallAudioPeer(
                 context,
                 onLocalSdp = { sdp -> scope.launch {
@@ -200,8 +203,8 @@ fun YouCallApp() {
                 val peer = mediaPeer
                 if (!isCaller && call.status == "accepted" && signal.offer != null && signal.answer == null) {
                     // Accept the caller offer once; the answer is written by the SDP callback.
-                    if (mediaCallId == call.id) {
-                        mediaCallId = call.id + ":answering"
+                    if (!remoteOfferApplied) {
+                        remoteOfferApplied = true
                         peer?.acceptOffer(signal.offer)
                     }
                 } else if (isCaller && signal.answer != null) {
@@ -288,7 +291,7 @@ fun YouCallApp() {
                             Text("YOU Call", color = Color.White, fontSize = 27.sp, fontWeight = FontWeight.ExtraBold)
                             Text("Signed in as @${user!!.username}", color = Muted, fontSize = 13.sp)
                         }
-                        IconButton(onClick = { mediaPeer?.close(); mediaPeer = null; mediaCallId = null; user = null; token = ""; password = ""; people = emptyList() }) { Icon(Icons.Default.Logout, "Logout", tint = Purple) }
+                        IconButton(onClick = { mediaPeer?.close(); mediaPeer = null; mediaCallId = null; remoteOfferApplied = false; user = null; token = ""; password = ""; people = emptyList() }) { Icon(Icons.Default.Logout, "Logout", tint = Purple) }
                     }
                     Spacer(Modifier.height(28.dp))
                     Text("Find your people", color = Color.White, fontSize = 24.sp, fontWeight = FontWeight.Bold)
