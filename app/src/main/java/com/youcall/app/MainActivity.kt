@@ -16,6 +16,9 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.res.painterResource
+import androidx.compose.foundation.Image
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -145,7 +148,7 @@ fun YouCallApp() {
                         Icon(Icons.Default.Call, null, tint = Color.White, modifier = Modifier.size(30.dp))
                     }
                     Spacer(Modifier.height(22.dp))
-                    Text("YOU Call", color = Color.White, fontSize = 32.sp, fontWeight = FontWeight.ExtraBold)
+                    Image(painter = painterResource(R.drawable.you_call_logo), contentDescription = "YOU Call logo", modifier = Modifier.fillMaxWidth().height(190.dp), contentScale = ContentScale.Fit)
                     Text("Your username. Your connection.", color = Muted, fontSize = 14.sp)
                     Spacer(Modifier.height(34.dp))
                     Text(if (createMode) "Create your YOU ID" else "Welcome back", color = Color.White, fontSize = 23.sp, fontWeight = FontWeight.Bold)
