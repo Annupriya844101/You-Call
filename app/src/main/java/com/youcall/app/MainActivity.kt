@@ -120,8 +120,22 @@ fun YouCallApp() {
     var people by remember { mutableStateOf<List<YouUser>>(emptyList()) }
     var busy by remember { mutableStateOf(false) }
     var message by remember { mutableStateOf("") }
+    var activeSession by remember { mutableStateOf<YouCallSession?>(null) }
     var tab by remember { mutableStateOf(0) }
     val scope = rememberCoroutineScope()
+
+    LaunchedEffect(user?.id, token) {
+        while (user != null && token.isNotBlank()) {
+            try {
+                val sessions = fetchYouCalls(user!!.id, token)
+                val current = activeSession
+                activeSession = current?.let { old -> sessions.firstOrNull { it.id == old.id } } 
+                    ?: sessions.firstOrNull { it.calleeId == user!!.id && it.status == "ringing" }
+                if (activeSession?.status == "ended" || activeSession?.status == "rejected" || activeSession?.status == "missed") activeSession = null
+            } catch (_: Exception) { }
+            kotlinx.coroutines.delay(3000)
+        }
+    }
 
     MaterialTheme(colorScheme = darkColorScheme(primary = Purple, background = Bg, surface = Panel)) {
         Surface(Modifier.fillMaxSize(), color = Bg) {
@@ -187,6 +201,22 @@ fun YouCallApp() {
                     Spacer(Modifier.height(14.dp))
                     if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
                     if (message.isNotBlank()) Text(message, color = Muted, fontSize = 12.sp)
+                    activeSession?.let { call ->
+                        val incoming = call.calleeId == user!!.id && call.status == "ringing"
+                        Row(Modifier.fillMaxWidth().background(Color(0xFF25213A), RoundedCornerShape(16.dp)).padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Column(Modifier.weight(1f)) {
+                                Text(if (incoming) "Incoming ${call.callType} call" else if (call.status == "accepted") "Call accepted" else "Calling…", color = Color.White, fontWeight = FontWeight.Bold)
+                                Text(if (incoming) "Someone is calling your YOU ID" else "Call status: ${call.status}", color = Muted, fontSize = 12.sp)
+                            }
+                            if (incoming) {
+                                IconButton(onClick = { scope.launch { try { updateYouCall(call.id, "accepted", token); activeSession = call.copy(status = "accepted"); message = "Call accepted. Media connection is not available yet." } catch (e: Exception) { message = e.message ?: "Action failed" } } }) { Icon(Icons.Default.Call, "Accept", tint = Color(0xFF65D99A)) }
+                                IconButton(onClick = { scope.launch { try { updateYouCall(call.id, "rejected", token); activeSession = null } catch (e: Exception) { message = e.message ?: "Action failed" } } }) { Icon(Icons.Default.CallEnd, "Reject", tint = Color(0xFFFF8585)) }
+                            } else {
+                                IconButton(onClick = { scope.launch { try { updateYouCall(call.id, "ended", token); activeSession = null } catch (e: Exception) { message = e.message ?: "Could not end call" } } }) { Icon(Icons.Default.CallEnd, "End call", tint = Color(0xFFFF8585)) }
+                            }
+                        }
+                        Spacer(Modifier.height(10.dp))
+                    }
                     LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         items(people) { p ->
                             Row(Modifier.fillMaxWidth().background(Panel, RoundedCornerShape(18.dp)).padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -198,9 +228,19 @@ fun YouCallApp() {
                                     Text(p.displayName.ifBlank { p.username }, color = Color.White, fontWeight = FontWeight.SemiBold)
                                     Text("@${p.username}", color = Muted, fontSize = 12.sp)
                                 }
-                                FilledTonalIconButton(onClick = { message = "Voice calling is being connected in the next update." }) { Icon(Icons.Default.Call, "Voice call") }
+                                FilledTonalIconButton(onClick = {
+                                    scope.launch {
+                                        try { activeSession = createYouCall(p, user!!, "voice", token); message = "Calling @${p.username}…" }
+                                        catch (e: Exception) { message = e.message ?: "Could not start call" }
+                                    }
+                                }) { Icon(Icons.Default.Call, "Voice call") }
                                 Spacer(Modifier.width(6.dp))
-                                FilledTonalIconButton(onClick = { message = "Video calling is being connected in the next update." }) { Icon(Icons.Default.Videocam, "Video call") }
+                                FilledTonalIconButton(onClick = {
+                                    scope.launch {
+                                        try { activeSession = createYouCall(p, user!!, "video", token); message = "Starting video call to @${p.username}…" }
+                                        catch (e: Exception) { message = e.message ?: "Could not start call" }
+                                    }
+                                }) { Icon(Icons.Default.Videocam, "Video call") }
                             }
                         }
                         if (people.isEmpty()) item {
