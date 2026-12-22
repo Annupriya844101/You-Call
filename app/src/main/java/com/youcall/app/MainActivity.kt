@@ -73,7 +73,7 @@ private fun request(path: String, method: String = "GET", body: String? = null, 
     }
 }
 
-private suspend fun auth(username: String, password: String, create: Boolean): YouUser = withContext(Dispatchers.IO) {
+private suspend fun auth(username: String, password: String, create: Boolean): Pair<YouUser, String> = withContext(Dispatchers.IO) {
     val safe = username.trim().lowercase()
     require(safe.matches(Regex("[a-z0-9_]{3,24}"))) { "Username 3–24 characters: a-z, 0-9, underscore." }
     require(password.length >= 8) { "Password must be at least 8 characters." }
@@ -90,7 +90,7 @@ private suspend fun auth(username: String, password: String, create: Boolean): Y
         val profile = JSONObject().put("id", id).put("username", safe).put("display_name", safe)
         request("/rest/v1/profiles", "POST", profile.toString(), token, mapOf("Prefer" to "resolution=merge-duplicates,return=minimal"))
     }
-    YouUser(id, safe, safe)
+    Pair(YouUser(id, safe, safe), token)
 }
 
 private suspend fun findUsers(query: String, token: String): List<YouUser> = withContext(Dispatchers.IO) {
@@ -144,10 +144,10 @@ fun YouCallApp() {
                         if (!busy) scope.launch {
                             busy = true; message = ""
                             try {
-                                val u = auth(username, password, createMode)
-                                user = u
-                                // Supabase returns the session token in the signup/login response; auth() only returns profile.
-                                message = "Signed in"
+                                val result = auth(username, password, createMode)
+                                user = result.first
+                                token = result.second
+                                message = "Signed in successfully"
                             } catch (e: Exception) { message = e.message ?: "Something went wrong" }
                             busy = false
                         }
