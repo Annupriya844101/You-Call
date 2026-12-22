@@ -6,6 +6,9 @@ import android.content.pm.PackageManager
 import androidx.core.app.ActivityCompat
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -150,6 +153,72 @@ fun YouCallApp() {
     var activeSession by remember { mutableStateOf<YouCallSession?>(null) }
     var tab by remember { mutableStateOf(0) }
     val scope = rememberCoroutineScope()
+    val context = LocalContext.current
+    var mediaPeer by remember { mutableStateOf<YouCallAudioPeer?>(null) }
+    var mediaCallId by remember { mutableStateOf<String?>(null) }
+    var micGranted by remember { mutableStateOf(false) }
+    val micPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        micGranted = granted
+        if (!granted) message = "Microphone permission is required for voice calls."
+    }
+
+    LaunchedEffect(activeSession?.id, activeSession?.status, token, micGranted) {
+        val call = activeSession ?: return@LaunchedEffect
+        val isCaller = call.callerId == user?.id
+        if (call.status == "ended" || call.status == "rejected" || call.status == "missed") {
+            mediaPeer?.close()
+            mediaPeer = null
+            mediaCallId = null
+            return@LaunchedEffect
+        }
+        if (!micGranted) return@LaunchedEffect
+        if (!isCaller && call.status != "accepted") return@LaunchedEffect
+        if (mediaCallId != call.id) {
+            mediaPeer?.close()
+            mediaCallId = call.id
+            mediaPeer = YouCallAudioPeer(
+                context,
+                onLocalSdp = { sdp -> scope.launch {
+                    try { writeYouCallSdp(call.id, if (sdp.type == org.webrtc.SessionDescription.Type.OFFER) "offer" else "answer", sdp.description, token) }
+                    catch (e: Exception) { message = e.message ?: "Could not send audio signal" }
+                } },
+                onLocalIce = { ice -> scope.launch {
+                    try {
+                        appendYouCallCandidate(call.id, JSONObject()
+                            .put("sdpMid", ice.sdpMid)
+                            .put("sdpMLineIndex", ice.sdpMLineIndex)
+                            .put("candidate", ice.sdp), token)
+                    } catch (e: Exception) { message = e.message ?: "Could not send network candidate" }
+                } },
+                onState = { state -> scope.launch { message = state } }
+            )
+            if (isCaller) mediaPeer?.createOffer()
+        }
+        while (activeSession?.id == call.id && activeSession?.status != "ended" && activeSession?.status != "rejected") {
+            try {
+                val signal = readYouCallSignal(call.id, token)
+                val peer = mediaPeer
+                if (!isCaller && call.status == "accepted" && signal.offer != null && signal.answer == null) {
+                    // Accept the caller offer once; the answer is written by the SDP callback.
+                    if (mediaCallId == call.id) {
+                        mediaCallId = call.id + ":answering"
+                        peer?.acceptOffer(signal.offer)
+                    }
+                } else if (isCaller && signal.answer != null) {
+                    peer?.acceptAnswer(signal.answer)
+                }
+                for (i in 0 until signal.candidates.length()) {
+                    val item = signal.candidates.optJSONObject(i) ?: continue
+                    peer?.addRemoteCandidate(org.webrtc.IceCandidate(
+                        item.optString("sdpMid"),
+                        item.optInt("sdpMLineIndex"),
+                        item.optString("candidate")
+                    ))
+                }
+            } catch (e: Exception) { message = e.message ?: "Audio connection error" }
+            kotlinx.coroutines.delay(1200)
+        }
+    }
 
     LaunchedEffect(user?.id, token) {
         val signedInUser = user
@@ -219,7 +288,7 @@ fun YouCallApp() {
                             Text("YOU Call", color = Color.White, fontSize = 27.sp, fontWeight = FontWeight.ExtraBold)
                             Text("Signed in as @${user!!.username}", color = Muted, fontSize = 13.sp)
                         }
-                        IconButton(onClick = { user = null; token = ""; password = ""; people = emptyList() }) { Icon(Icons.Default.Logout, "Logout", tint = Purple) }
+                        IconButton(onClick = { mediaPeer?.close(); mediaPeer = null; mediaCallId = null; user = null; token = ""; password = ""; people = emptyList() }) { Icon(Icons.Default.Logout, "Logout", tint = Purple) }
                     }
                     Spacer(Modifier.height(28.dp))
                     Text("Find your people", color = Color.White, fontSize = 24.sp, fontWeight = FontWeight.Bold)
@@ -245,7 +314,7 @@ fun YouCallApp() {
                                 Text(if (incoming) "Someone is calling your YOU ID" else "Call status: ${call.status}", color = Muted, fontSize = 12.sp)
                             }
                             if (incoming) {
-                                IconButton(onClick = { scope.launch { try { updateYouCall(call.id, "accepted", token); activeSession = call.copy(status = "accepted"); message = "Call accepted. Media connection is not available yet." } catch (e: Exception) { message = e.message ?: "Action failed" } } }) { Icon(Icons.Default.Call, "Accept", tint = Color(0xFF65D99A)) }
+                                IconButton(onClick = { if (checkSelfPermissionCompat(context, android.Manifest.permission.RECORD_AUDIO)) { micGranted = true; scope.launch { try { updateYouCall(call.id, "accepted", token); activeSession = call.copy(status = "accepted"); message = "Connecting audio…" } catch (e: Exception) { message = e.message ?: "Action failed" } } } else micPermission.launch(android.Manifest.permission.RECORD_AUDIO) }) { Icon(Icons.Default.Call, "Accept", tint = Color(0xFF65D99A)) }
                                 IconButton(onClick = { scope.launch { try { updateYouCall(call.id, "rejected", token); activeSession = null } catch (e: Exception) { message = e.message ?: "Action failed" } } }) { Icon(Icons.Default.CallEnd, "Reject", tint = Color(0xFFFF8585)) }
                             } else {
                                 IconButton(onClick = { scope.launch { try { updateYouCall(call.id, "ended", token); activeSession = null } catch (e: Exception) { message = e.message ?: "Could not end call" } } }) { Icon(Icons.Default.CallEnd, "End call", tint = Color(0xFFFF8585)) }
@@ -266,14 +335,14 @@ fun YouCallApp() {
                                 }
                                 FilledTonalIconButton(onClick = {
                                     scope.launch {
-                                        try { activeSession = createYouCall(p, user!!, "voice", token); message = "Calling @${p.username}…" }
+                                        try { if (checkSelfPermissionCompat(context, android.Manifest.permission.RECORD_AUDIO)) { micGranted = true; activeSession = createYouCall(p, user!!, "voice", token); message = "Calling @${p.username}…" } else { micPermission.launch(android.Manifest.permission.RECORD_AUDIO); message = "Allow microphone, then tap Voice Call again." } }
                                         catch (e: Exception) { message = e.message ?: "Could not start call" }
                                     }
                                 }) { Icon(Icons.Default.Call, "Voice call") }
                                 Spacer(Modifier.width(6.dp))
                                 FilledTonalIconButton(onClick = {
                                     scope.launch {
-                                        try { activeSession = createYouCall(p, user!!, "video", token); message = "Starting video call to @${p.username}…" }
+                                        try { message = "Video calling is not enabled in this update yet. Voice connection is being integrated." }
                                         catch (e: Exception) { message = e.message ?: "Could not start call" }
                                     }
                                 }) { Icon(Icons.Default.Videocam, "Video call") }
@@ -295,3 +364,7 @@ fun YouCallApp() {
         }
     }
 }
+
+
+private fun checkSelfPermissionCompat(context: android.content.Context, permission: String): Boolean =
+    androidx.core.content.ContextCompat.checkSelfPermission(context, permission) == PackageManager.PERMISSION_GRANTED
