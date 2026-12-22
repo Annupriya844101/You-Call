@@ -19,7 +19,7 @@ data class YouCallSession(
 )
 
 private const val CALL_SUPABASE_URL = "https://fvwepkpbyasvsezgkowt.supabase.co"
-private const val CALL_CALL_SUPABASE_KEY = "sb_publishable_bh42qa7nYF65VAQadz0yow_qlPp0nYH"
+private const val CALL_SUPABASE_KEY = "sb_publishable_bh42qa7nYF65VAQadz0yow_qlPp0nYH"
 private val callHttp = OkHttpClient.Builder().callTimeout(25, java.util.concurrent.TimeUnit.SECONDS).build()
 private val callJsonType = "application/json; charset=utf-8".toMediaType()
 
