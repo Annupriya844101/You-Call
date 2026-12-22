@@ -36,6 +36,7 @@ import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
+import com.google.firebase.messaging.FirebaseMessaging
 import java.net.URLEncoder
 import java.util.concurrent.TimeUnit
 
@@ -118,6 +119,23 @@ private suspend fun findUsers(query: String, token: String): List<YouUser> = wit
     }
 }
 
+
+private suspend fun registerPushToken(userId: String, token: String, fcmToken: String) = withContext(Dispatchers.IO) {
+    val payload = JSONObject().put("token", fcmToken).put("user_id", userId).put("platform", "android")
+    val req = Request.Builder()
+        .url("$SUPABASE_URL/rest/v1/device_tokens?on_conflict=token")
+        .addHeader("apikey", SUPABASE_KEY)
+        .addHeader("Authorization", "Bearer $token")
+        .addHeader("Content-Type", "application/json")
+        .addHeader("Prefer", "resolution=merge-duplicates,return=minimal")
+        .post(payload.toString().toRequestBody(jsonType))
+        .build()
+    http.newCall(req).execute().use { response ->
+        val raw = response.body?.string().orEmpty()
+        if (!response.isSuccessful) throw Exception("Push token registration failed: $raw")
+    }
+}
+
 @Composable
 fun YouCallApp() {
     var user by remember { mutableStateOf<YouUser?>(null) }
@@ -134,6 +152,15 @@ fun YouCallApp() {
     val scope = rememberCoroutineScope()
 
     LaunchedEffect(user?.id, token) {
+        val signedInUser = user
+        if (signedInUser != null && token.isNotBlank()) {
+            FirebaseMessaging.getInstance().token.addOnSuccessListener { fcmToken ->
+                if (fcmToken.isNotBlank()) scope.launch {
+                    try { registerPushToken(signedInUser.id, token, fcmToken) }
+                    catch (e: Exception) { message = e.message ?: "Could not register push notifications" }
+                }
+            }
+        }
         while (user != null && token.isNotBlank()) {
             try {
                 val sessions = fetchYouCalls(user!!.id, token)
